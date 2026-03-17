@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import type { ImageContent } from "@mariozechner/pi-ai";
+import { SessionManager } from "@mariozechner/pi-coding-agent";
 import { resolveHeartbeatPrompt } from "../auto-reply/heartbeat.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -9,6 +11,7 @@ import { enqueueSystemEvent } from "../infra/system-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { scopedHeartbeatWakeOptions } from "../routing/session-key.js";
+import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
 import {
   analyzeBootstrapBudget,
@@ -45,8 +48,75 @@ import {
 import type { EmbeddedPiRunResult } from "./pi-embedded-runner.js";
 import { buildSystemPromptReport } from "./system-prompt-report.js";
 import { redactRunIdentifier, resolveRunWorkspaceDir } from "./workspace-run.js";
+import { prepareSessionManagerForRun } from "./pi-embedded-runner/session-manager-init.js";
 
 const log = createSubsystemLogger("agent/claude-cli");
+const CLI_TRANSCRIPT_USAGE = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total: 0,
+  },
+} as const;
+
+async function persistCliTurnTranscript(params: {
+  sessionFile: string;
+  sessionId: string;
+  workspaceDir: string;
+  prompt: string;
+  replyText?: string;
+  provider: string;
+  model: string;
+}): Promise<void> {
+  const promptText = params.prompt.trim();
+  const replyText = params.replyText?.trim();
+  if (!promptText && !replyText) {
+    return;
+  }
+
+  const hadSessionFile = await fs
+    .access(params.sessionFile)
+    .then(() => true)
+    .catch(() => false);
+  const sessionManager = SessionManager.open(params.sessionFile);
+  await prepareSessionManagerForRun({
+    sessionManager,
+    sessionFile: params.sessionFile,
+    hadSessionFile,
+    sessionId: params.sessionId,
+    cwd: params.workspaceDir,
+  });
+
+  if (promptText) {
+    sessionManager.appendMessage({
+      role: "user",
+      content: promptText,
+      timestamp: Date.now(),
+    });
+  }
+
+  if (replyText) {
+    sessionManager.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: replyText }],
+      api: "openai-responses",
+      provider: params.provider,
+      model: params.model,
+      usage: CLI_TRANSCRIPT_USAGE,
+      stopReason: "stop",
+      timestamp: Date.now(),
+    });
+  }
+
+  emitSessionTranscriptUpdate(params.sessionFile);
+}
 
 export async function runCliAgent(params: {
   sessionId: string;
@@ -408,6 +478,21 @@ export async function runCliAgent(params: {
   try {
     const output = await executeCliWithSession(params.cliSessionId);
     const text = output.text?.trim();
+    try {
+      await persistCliTurnTranscript({
+        sessionFile: params.sessionFile,
+        sessionId: params.sessionId,
+        workspaceDir,
+        prompt: params.prompt,
+        replyText: text,
+        provider: params.provider,
+        model: modelId,
+      });
+    } catch (err) {
+      log.warn(
+        `cli transcript persistence failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
     const payloads = text ? [{ text }] : undefined;
 
     return {
@@ -438,6 +523,23 @@ export async function runCliAgent(params: {
         // For now, retry without the session ID to create a new session
         const output = await executeCliWithSession(undefined);
         const text = output.text?.trim();
+        try {
+          await persistCliTurnTranscript({
+            sessionFile: params.sessionFile,
+            sessionId: params.sessionId,
+            workspaceDir,
+            prompt: params.prompt,
+            replyText: text,
+            provider: params.provider,
+            model: modelId,
+          });
+        } catch (persistErr) {
+          log.warn(
+            `cli transcript persistence failed after session refresh: ${
+              persistErr instanceof Error ? persistErr.message : String(persistErr)
+            }`,
+          );
+        }
         const payloads = text ? [{ text }] : undefined;
 
         return {

@@ -173,6 +173,23 @@ RUN --mount=type=cache,id=openclaw-bookworm-apt-cache,target=/var/cache/apt,shar
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $OPENCLAW_DOCKER_APT_PACKAGES; \
     fi
 
+# Install OpenAI Codex CLI into runtime image so codex-cli backend can spawn
+# `/usr/local/bin/codex` without manual post-start installation.
+ARG OPENCLAW_INSTALL_CODEX_CLI="1"
+ARG OPENCLAW_CODEX_NPM_SPEC="@openai/codex@latest"
+RUN if [ "$OPENCLAW_INSTALL_CODEX_CLI" = "1" ]; then \
+      for attempt in 1 2 3 4 5; do \
+        if npm install -g --no-fund --no-audit "$OPENCLAW_CODEX_NPM_SPEC"; then \
+          break; \
+        fi; \
+        if [ "$attempt" -eq 5 ]; then \
+          exit 1; \
+        fi; \
+        sleep $((attempt * 2)); \
+      done && \
+      command -v codex >/dev/null 2>&1; \
+    fi
+
 # Optionally install Chromium and Xvfb for browser automation.
 # Build with: docker build --build-arg OPENCLAW_INSTALL_BROWSER=1 ...
 # Adds ~300MB but eliminates the 60-90s Playwright install on every container start.
