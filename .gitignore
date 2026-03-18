@@ -133,3 +133,19 @@ ui/src/ui/__screenshots__
 ui/src/ui/views/__screenshots__
 ui/.vitest-attachments
 docs/superpowers
+
+# OpenClaw runtime state (contains secrets, sessions, device IDs, logs)
+runtime/.openclaw/**
+runtime/.openclaw.backup-*/
+runtime/node-host*.log
+runtime/node-host*.err.log
+runtime/workspace/
+runtime/workspace/**
+
+# Allowlist: keep reusable skills in git
+!runtime/.openclaw/
+!runtime/.openclaw/workspace/
+!runtime/.openclaw/workspace/skills/
+!runtime/.openclaw/workspace/skills/**
+!runtime/.openclaw/workspace-stock-runner/skills/
+!runtime/.openclaw/workspace-stock-runner/skills/**
